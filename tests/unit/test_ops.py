@@ -7,12 +7,30 @@ from unittest.mock import Mock
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import make_url
+from sqlalchemy.exc import OperationalError
 
 from fraud_detection import ops
 from fraud_detection.common.config import Settings, get_settings
 
 DIRECT = "postgresql://owner:secret@ep-demo.region.aws.neon.tech/fraud?sslmode=verify-full"
 POOLED = DIRECT.replace("ep-demo.", "ep-demo-pooler.")
+
+
+def test_neon_ssl_error_names_both_fields_without_credentials(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["ops", "migrate", "--neon"])
+    monkeypatch.setenv("DATABASE_URL", POOLED.replace("verify-full", "require"))
+    monkeypatch.setenv("MIGRATION_DATABASE_URL", DIRECT.replace("verify-full", "require"))
+    get_settings.cache_clear()
+    try:
+        assert ops.main() == 1
+        output = capsys.readouterr().err
+        assert "FAIL DATABASE_URL" in output and "FAIL MIGRATION_DATABASE_URL" in output
+        assert "sslmode=verify-full" in output
+        assert "secret" not in output and "ep-demo" not in output
+    finally:
+        get_settings.cache_clear()
 
 
 def test_migrate_accepts_matching_neon_pair() -> None:
@@ -135,3 +153,26 @@ def test_restart_checks_both_sides_of_restart(monkeypatch: pytest.MonkeyPatch) -
     events.consume_probe.assert_called_once_with(settings, events.publish_probe.return_value)
     assert "restart" in events.run.call_args_list[0].args[0]
     assert "--wait" in events.run.call_args_list[1].args[0]
+
+
+def test_neon_migration_reports_connection_stage_without_secrets(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = Settings(database_url=SecretStr(POOLED), migration_database_url=SecretStr(DIRECT))
+    monkeypatch.setattr(sys, "argv", ["ops", "migrate", "--neon"])
+    monkeypatch.setattr(ops, "configure_logging", Mock())
+    monkeypatch.setattr(ops, "get_settings", lambda: settings)
+    monkeypatch.setattr(ops, "LOG", logging.getLogger("test.ops"))
+    monkeypatch.setattr("fraud_detection.common.config.get_settings", lambda: settings)
+    engine = Mock()
+    engine.connect.side_effect = OperationalError(
+        None, None, Exception("certificate verify failed " + DIRECT)
+    )
+    monkeypatch.setattr(
+        "fraud_detection.database.connection.make_migration_engine", lambda _: engine
+    )
+    assert ops.main() == 1
+    assert "PostgreSQL migration connection" in caplog.text
+    assert "TLS" in caplog.text
+    assert "secret" not in caplog.text and "ep-demo" not in caplog.text
+    engine.dispose.assert_called_once()

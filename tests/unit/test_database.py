@@ -1,8 +1,11 @@
 """Offline database tests. No local or cloud service is required."""
 
+import ssl
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
@@ -11,6 +14,7 @@ from sqlalchemy.pool import NullPool, QueuePool
 
 from fraud_detection.common.config import Settings
 from fraud_detection.database.connection import make_engine, make_migration_engine
+from fraud_detection.database.errors import database_hint
 from fraud_detection.database.models import SCHEMAS, metadata
 
 _ALEMBIC = Path(__file__).resolve().parents[2] / "alembic.ini"
@@ -75,3 +79,61 @@ def test_offline_downgrade_guards_against_data_loss() -> None:
         assert sql.index(f"IF EXISTS (SELECT FROM {table.fullname})") < sql.index(
             f"DROP TABLE {table.fullname}"
         )
+
+
+def test_python_ca_file_applies_to_both_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: SimpleNamespace(cafile="/ca.pem"))
+    url = "postgresql://user:dummy@db.example/db?sslmode=verify-full&channel_binding=require"
+    settings = Settings(
+        database_url=SecretStr(url), migration_database_url=SecretStr(url + "&sslrootcert=system")
+    )
+    for factory in (make_engine, make_migration_engine):
+        engine = factory(settings)
+        try:
+            _, params = engine.dialect.create_connect_args(engine.url)
+            assert params["sslmode"] == "verify-full"
+            assert params["sslrootcert"] == "/ca.pem"
+            assert params["channel_binding"] == "require"
+        finally:
+            engine.dispose()
+
+
+@pytest.mark.parametrize("override", ["SSL_CERT_FILE", "SSL_CERT_DIR", None])
+def test_ca_overrides_are_preserved(monkeypatch: pytest.MonkeyPatch, override: str | None) -> None:
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: SimpleNamespace(cafile="/ca.pem"))
+    url = "postgresql://user:dummy@db.example/db?sslmode=verify-full"
+    if override:
+        monkeypatch.setenv(override, "/configured")
+    else:
+        url += "&sslrootcert=/private/ca.pem"
+    engine = make_engine(Settings(database_url=SecretStr(url)))
+    try:
+        assert engine.url.query["sslrootcert"] == ("system" if override else "/private/ca.pem")
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("driver_message", "state", "expected"),
+    [
+        ("failed to resolve", None, "DNS"),
+        ("certificate verify failed", None, "TLS"),
+        ("password authentication failed", None, "Authentication"),
+        ("permission denied", "42501", "SQLSTATE 42501"),
+        ("duplicate schema", "42P06", "SQLSTATE 42P06"),
+        ("opaque error", "invalid", "Database operation failed"),
+    ],
+)
+def test_database_hint_never_prints_driver_input(
+    driver_message: str, state: str | None, expected: str
+) -> None:
+    class DriverError(Exception):
+        sqlstate = state
+
+    original = DriverError(f"{driver_message} postgresql://owner:secret@host/db")
+    error = sa.exc.OperationalError("secret statement", None, original)
+    hint = database_hint(error)
+    assert expected in hint
+    assert "secret" not in hint and "owner" not in hint

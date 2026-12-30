@@ -35,7 +35,22 @@ Simpan URL sebagai rahasia lokal di `.env`. Variabel shell memiliki prioritas.
   diperbarui saat beralih lingkungan agar migrasi menuju database yang tepat.
 - Gunakan `sslmode=verify-full`, `sslrootcert=system` dan password yang
   sudah di-URL-encode. Format `postgresql://` dinormalisasi ke driver psycopg.
-  Jika CA sistem tidak tersedia, arahkan `sslrootcert` ke berkas CA tepercaya.
+  Lokasi CA bawaan [libpq](https://www.postgresql.org/docs/18/libpq-connect.html#LIBPQ-CONNECT-SSLROOTCERT)
+  bisa berbeda dari lokasi yang dikenali Python. Untuk nilai `system`, aplikasi
+  memakai [berkas CA bawaan Python](https://docs.python.org/3.11/library/ssl.html#ssl.get_default_verify_paths)
+  bila tersedia, kecuali jika `SSL_CERT_FILE` atau `SSL_CERT_DIR` sudah diatur.
+  Jalur CA eksplisit di URL tetap diutamakan.
+
+Untuk menguji migrasi Neon tanpa memulai ulang Kafka, jalankan
+`make migrate MODE=neon`. Perintah ini menerapkan migrasi yang tertunda
+melalui endpoint langsung, lalu memeriksa skema melalui koneksi aplikasi.
+Jika berhasil, log menampilkan `PASS migration and schema check`.
+
+Jika gagal, periksa tahap pada baris `FAIL`. Tahap `PostgreSQL migration connection`
+menunjukkan masalah membuka koneksi langsung. Tahap `Alembic migration` berarti
+koneksi sudah dibuka dan migrasi mengalami kendala. Pada tahap
+`post-migration check via DATABASE_URL`, migrasi telah selesai dan pemeriksaan
+melalui koneksi aplikasi gagal. Periksa akses role aplikasi sebelum mengubah skema.
 
 Periksa SQL tanpa koneksi melalui `uv run alembic upgrade head --sql`.
 Setelah memastikan endpoint tujuan, jalankan `uv run alembic upgrade head`.

@@ -11,12 +11,16 @@ from time import perf_counter
 
 from alembic import command
 from alembic.config import Config
+from alembic.util import CommandError
 from dotenv import dotenv_values
+from pydantic import ValidationError
 from sqlalchemy import URL, make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from fraud_detection.common.config import Settings, get_settings
 from fraud_detection.common.logger import configure_logging
 from fraud_detection.database.connection import make_engine
+from fraud_detection.database.errors import MigrationError, database_hint
 from fraud_detection.database.smoke import check_database
 from fraud_detection.streaming.smoke import check_kafka, check_spark, consume_probe, publish_probe
 
@@ -76,6 +80,9 @@ def health(settings: Settings) -> int:
         start = perf_counter()
         try:
             check(settings)
+        except SQLAlchemyError as error:
+            LOG.error("FAIL %s — %s", name, database_hint(error))
+            failures += 1
         except Exception as error:
             # Driver messages may contain connection strings. Only log exception types.
             LOG.error("FAIL %s (%s)", name, type(error).__name__)
@@ -137,12 +144,31 @@ def main() -> int:
         parser.error("This check requires --local")
     if args.local:
         select_local(test=testing)
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except ValidationError as exc:
+        for issue in exc.errors(include_input=False, include_context=False, include_url=False):
+            field = str(issue["loc"][0]).upper()
+            print(f"FAIL {field} — {issue['msg']}", file=sys.stderr)
+        return 1
     configure_logging(settings)
     if args.action == "migrate" or testing:
         check_target(settings, neon=args.neon)
-        command.upgrade(Config("alembic.ini"), "head")
-        check_database(settings)
+        try:
+            command.upgrade(Config("alembic.ini"), "head")
+        except MigrationError as error:
+            LOG.error("FAIL %s", error)
+            return 1
+        except CommandError:
+            LOG.error(
+                "FAIL Alembic — check alembic.ini and the database revision against migrations/versions."
+            )
+            return 1
+        try:
+            check_database(settings)
+        except SQLAlchemyError as error:
+            LOG.error("FAIL post-migration check via DATABASE_URL — %s", database_hint(error))
+            return 1
         LOG.info("PASS migration and schema check")
         if testing:
             result = subprocess.call(

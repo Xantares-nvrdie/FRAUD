@@ -6,6 +6,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic.config import JsonDict
 
 # Require standard hyphenated identifiers, including when a UUID string is read from Kafka.
 _UUID_PATTERN = r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
@@ -18,7 +19,7 @@ UtcTimestamp = Annotated[datetime, Field(json_schema_extra={"pattern": _TIME_PAT
 _MERCHANT_TYPES = ("CARD_PAYMENT", "ECOMMERCE", "QR_PAYMENT")
 
 
-def _require_target(types: tuple[str, ...], target: str) -> dict[str, object]:
+def _require_target(types: tuple[str, ...], target: str) -> JsonDict:
     return {
         "if": {"properties": {"transaction_type": {"enum": list(types)}}},
         "then": {"required": [target], "properties": {target: {"type": "string"}}},

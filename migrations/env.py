@@ -1,11 +1,11 @@
 """Alembic environment for the four owned PostgreSQL schemas."""
 
 from alembic import context
-from alembic.util import CommandError
 from sqlalchemy.exc import SQLAlchemyError
 
 from fraud_detection.common.config import get_settings
 from fraud_detection.database.connection import make_migration_engine
+from fraud_detection.database.errors import MigrationError, database_hint
 from fraud_detection.database.models import SCHEMAS, metadata
 
 
@@ -16,8 +16,10 @@ def include_name(name: str | None, type_: str, parent_names: object) -> bool:
 
 def online() -> None:
     engine = make_migration_engine(get_settings())
+    stage = "PostgreSQL migration connection"
     try:
         with engine.connect() as conn:
+            stage = "Alembic migration"
             context.configure(
                 connection=conn,
                 target_metadata=metadata,
@@ -28,12 +30,7 @@ def online() -> None:
             with context.begin_transaction():
                 context.run_migrations()
     except SQLAlchemyError as error:
-        # Avoid leaking credentials, connection details or SQL arguments to CI.
-        state = getattr(getattr(error, "orig", None), "sqlstate", None)
-        raise CommandError(
-            f"Migration failed ({type(error).__name__}, SQLSTATE {state or 'unknown'}). "
-            "Check the database endpoint, privileges, existing schema and data."
-        ) from None
+        raise MigrationError(f"{stage} — {database_hint(error)}") from None
     finally:
         engine.dispose()
 
