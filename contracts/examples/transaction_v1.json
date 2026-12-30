@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "transaction_id": "3de78e59-4f04-4ce9-9f08-fdbaf9e45bd1",
+  "account_id": "238193ed-364b-4c99-b1fa-d96cd5f57ef7",
+  "customer_id": "193f5fab-2d4f-4c6e-82cc-d053c3ddc6bb",
+  "beneficiary_id": "145bafa2-de5a-4807-b76b-c725795ce710",
+  "amount_minor": 2500000,
+  "currency": "IDR",
+  "transaction_type": "TRANSFER",
+  "channel": "MOBILE_BANKING",
+  "device_id": "1b3206c5-2cee-46c2-8510-3aa3a8e74e54",
+  "city": "Jakarta",
+  "event_time": "2026-12-30T09:40:21Z",
+  "ingested_at": "2026-12-30T09:40:22Z"
+}

@@ -1,0 +1,77 @@
+"""Offline database tests. No local or cloud service is required."""
+
+from io import StringIO
+from pathlib import Path
+
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+from pydantic import SecretStr
+from sqlalchemy.pool import NullPool, QueuePool
+
+from fraud_detection.common.config import Settings
+from fraud_detection.database.connection import make_engine, make_migration_engine
+from fraud_detection.database.models import SCHEMAS, metadata
+
+_ALEMBIC = Path(__file__).resolve().parents[2] / "alembic.ini"
+
+
+def test_pool_and_direct_ddl_connection() -> None:
+    settings = Settings(
+        database_url=SecretStr("postgresql://app:dummy@pool.example/db?sslmode=verify-full"),
+        migration_database_url=SecretStr(
+            "postgres://ddl:dummy@direct.example/db?sslmode=verify-full"
+        ),
+    )
+    app = make_engine(settings)
+    ddl = make_migration_engine(settings)
+    try:
+        assert app.dialect.driver == "psycopg"
+        assert app.url.host == "pool.example"
+        assert ddl.url.host == "direct.example"
+        assert ddl.url.query["sslmode"] == "verify-full"
+        assert isinstance(app.pool, QueuePool)
+        assert app.pool.size() == 3
+        assert isinstance(ddl.pool, NullPool)
+        assert "dummy" not in repr(app)
+        assert "dummy" not in repr(ddl)
+    finally:
+        app.dispose()
+        ddl.dispose()
+
+
+def test_ddl_defaults_to_local_application_url() -> None:
+    engine = make_migration_engine(Settings())
+    try:
+        assert engine.url.host == "127.0.0.1"
+        assert engine.url.port == 55432
+    finally:
+        engine.dispose()
+
+
+def test_offline_migration_covers_metadata() -> None:
+    output = StringIO()
+    command.upgrade(Config(str(_ALEMBIC), output_buffer=output), "head", sql=True)
+    sql = output.getvalue()
+    assert len(metadata.tables) == 6
+    for schema in SCHEMAS:
+        assert f"CREATE SCHEMA {schema}" in sql
+    for table in metadata.sorted_tables:
+        assert f"CREATE TABLE {table.fullname}" in sql
+        for index in table.indexes:
+            assert f"CREATE INDEX {index.name}" in sql
+        for constraint in table.constraints:
+            if isinstance(constraint, (sa.CheckConstraint, sa.UniqueConstraint)):
+                assert f"CONSTRAINT {constraint.name}" in sql
+
+
+def test_offline_downgrade_guards_against_data_loss() -> None:
+    output = StringIO()
+    command.downgrade(Config(str(_ALEMBIC), output_buffer=output), "head:base", sql=True)
+    sql = output.getvalue()
+    assert "CASCADE" not in sql
+    assert "ACCESS EXCLUSIVE MODE NOWAIT" in sql
+    for table in metadata.sorted_tables:
+        assert sql.index(f"IF EXISTS (SELECT FROM {table.fullname})") < sql.index(
+            f"DROP TABLE {table.fullname}"
+        )
